@@ -69,6 +69,33 @@ flowchart TB
     Fuse --> DB
 ```
 
+### Live Comparison Sequence
+
+```mermaid
+sequenceDiagram
+    actor User
+    participant UI as app.py (Streamlit)
+    participant Parser as document_parser.py
+    participant Pipe as pipeline.py
+    participant Detectors as NER / Citation / SBERT
+    participant Fuse as score_fusion.py
+    participant DB as database.py (SQLite)
+
+    User->>UI: Upload Doc A & Doc B + choose weights
+    UI->>Parser: parse_document() (in-memory, <= 15 MB)
+    Parser-->>UI: ParsedDocument (text + warnings)
+    UI->>Pipe: analyze(doc_a, doc_b, settings, backends)
+    Pipe->>Pipe: prepare(): clean_text -> split_references -> segment
+    Pipe->>Detectors: extract_entities() + match_entities() -> E
+    Pipe->>Detectors: extract_citations() + match_citations() -> C
+    Pipe->>Detectors: match_passages() (Sentence-BERT chunks) -> S
+    Pipe->>Fuse: fuse(E, C, S, weights, threshold)
+    Fuse-->>Pipe: FusionResult (P, contributions, category)
+    Pipe-->>UI: AnalysisResult
+    UI->>DB: add_analysis() (filenames & scores only)
+    UI-->>User: Interactive Results tabs + PDF/TXT export
+```
+
 ---------------------------------------------------------------------------------------------------
 
 ## 1. Windows installation (recommended path)
@@ -114,6 +141,25 @@ macOS/Linux: same steps with `python3`, `source .venv/bin/activate`.
 2. **Compare Documents** – drag & drop PDF/DOCX/TXT (≤ 15 MB each) or load a *demo pair*. Open *Scoring configuration* to change weights, the flagging threshold, passage size and the pair threshold.
 3. **Results** – gauge + component cards, and tabs: Overview · Matched Passages · Entity Analysis · Citation Analysis · Methodology and Limitations. Download **PDF / TXT** reports.
 4. **Research Evaluation** – reads `results/*.csv` produced by `experiments/` (see §4).
+
+```mermaid
+flowchart LR
+    Sidebar["Sidebar Navigation (app.py)"] --> P1["Dashboard<br/>Overview · History"]
+    Sidebar --> P2["Compare Documents<br/>Uploads · Demo pairs · Weights"]
+    Sidebar --> P3["Results<br/>Gauge · Component Cards"]
+    Sidebar --> P4["Research Evaluation<br/>Metrics & Ablation Charts"]
+    Sidebar --> P5["Methodology<br/>Formulas & Limitations"]
+
+    P3 --> T1["Overview"]
+    P3 --> T2["Matched Passages"]
+    P3 --> T3["Entity Analysis"]
+    P3 --> T4["Citation Analysis<br/>(Shared · Sequence/Tiling · Co-citation)"]
+    P3 --> T5["Methodology & Limitations"]
+
+    P1 <--> DB[("data/history.db<br/>SQLite analyses table")]
+    P2 --> Samples["data/samples/<br/>Labelled demo pairs"]
+    Res["results/<br/>system_metrics · ablation · pair_features"] -->|"reads CSV/JSON"| P4
+```
 
 ## 3. Project layout
 
@@ -187,6 +233,24 @@ Documents are parsed **in memory** (no temp files, nothing written to disk) and 
 * **Semantic score** – similarity-weighted share of Document A covered by non-overlapping passage pairs above the cosine threshold. Not a calibrated probability. Default thresholds/weights are **untuned**.
 * English academic text only; scanned PDFs need OCR first; reference parsing is regex-based; `en_core_web_sm` misses some person names (use `lg`/`trf`).
 * The TF-IDF fallback exists only for machines where Sentence-BERT cannot be downloaded; it is off by default, opt-in via a checkbox, and labelled everywhere (UI banner, reports, CSVs).
+
+### Entity & Citation Scoring Internals
+
+```mermaid
+flowchart LR
+    subgraph EntityFlow["Entity Score (E) — ner_extractor.py + entity_matcher.py"]
+        E1["spaCy NER (PERSON, ORG, GPE,<br/>LOC, DATE, PRODUCT) + TECH regex"] --> E2["normalize_key() &<br/>GENERIC_ENTITIES filter"]
+        E2 --> E3["Type Weights<br/>PERSON/ORG/TECH/PRODUCT: 1.0<br/>GPE/LOC: 0.6 · DATE: 0.3"]
+        E3 --> E4["Context Overlap Check<br/>content-word Jaccard >= 0.15"]
+        E4 --> E5["E = (0.5·J + 0.5·Cont_A)<br/>× (0.5 + 0.5·support_ratio)"]
+    end
+
+    subgraph CitFlow["Citation Score (C) — citation_extractor.py + citation_matcher.py"]
+        C1["In-text ([1], Author-Year)<br/>+ Reference List + DOIs"] --> C2["Alias Resolution & Union-Find<br/>strong (DOI/title): 1.0<br/>metadata (author+year): 0.8<br/>heuristic (bare number): 0.4"]
+        C2 --> C3["LCCS (0.35) + CPA-inspired (0.35)<br/>+ GCT (0.20) + Overlap (0.10)"]
+        C3 --> C4["Weighted Average -> C<br/>(or unavailable if 0 citations)"]
+    end
+```
 
 ## 8. Troubleshooting
 
